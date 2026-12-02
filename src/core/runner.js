@@ -55,7 +55,13 @@ export class Runner extends EventTarget {
   runId = null;
   node = null;       // the node we stand on or that is being executed
   vars = {};         // the frame at the stop point
-  visited = [];      // the nodes passed — the trace on the graph
+  visited = [];      // the nodes passed in the main graph — the trace on it;
+                     // a step inside a subpipeline counts as its calling node
+  /** The subpipeline calls the run is inside, outermost first:
+   * [{node, subpipeline}]; empty while it is in the main graph. */
+  path = [];
+  /** The trace in each graph, by graph key ("" for the main one). */
+  trails = new Map();
   log = [];
   mode = "run";      // run | step
   delay = 0;         // the delay between nodes, seconds
@@ -83,6 +89,50 @@ export class Runner extends EventTarget {
   /** Saved at a `wait` node: nothing runs until `answer`. */
   get awaitingInput() { return this.status === "awaiting"; }
 
+  /** The graph the run stands in: a subpipeline id, or null for the main one. */
+  get graph() { return this.path.length ? this.path[this.path.length - 1].subpipeline ?? null : null; }
+
+  /**
+   * Where the run stands as seen from a graph: the node itself in its own
+   * graph, the node that calls the subpipeline it is in from a graph above,
+   * null in a graph it is not in.
+   */
+  currentIn(key) {
+    if (!this.node) return null;
+    const graphs = [null, ...this.path.map((p) => p.subpipeline ?? null)];
+    const nodes = [...this.path.map((p) => p.node), this.node];
+    const at = graphs.lastIndexOf(key);
+    return at < 0 ? null : nodes[at];
+  }
+
+  /** Below a graph: the steps from the block called there down to the node
+   * the run stands on, e.g. ["decide"] or ["inner", "ask"]; [] when the run
+   * is in that graph itself or not under it. */
+  insideOf(key) {
+    if (!this.node) return [];
+    const graphs = [null, ...this.path.map((p) => p.subpipeline ?? null)];
+    const nodes = [...this.path.map((p) => p.node), this.node];
+    const at = graphs.lastIndexOf(key);
+    return at < 0 ? [] : nodes.slice(at + 1);
+  }
+
+  /** The nodes passed in a graph, in order. */
+  trailIn(key) {
+    return key === null ? this.visited : (this.trails.get(key) ?? []);
+  }
+
+  /** Note a step at every level of the call stack. */
+  #walk(node, path) {
+    this.node = node;
+    this.path = Array.isArray(path) ? path : [];
+    const graphs = [null, ...this.path.map((p) => p.subpipeline ?? null)];
+    const nodes = [...this.path.map((p) => p.node), node];
+    graphs.forEach((key, i) => {
+      const trail = key === null ? this.visited : (this.trails.get(key) ?? this.trails.set(key, []).get(key));
+      if (trail[trail.length - 1] !== nodes[i]) trail.push(nodes[i]);
+    });
+  }
+
   /** The text a node is streaming now (or streamed last). */
   get streamText() { return this.streams.get(this.streamNode) ?? ""; }
 
@@ -95,7 +145,7 @@ export class Runner extends EventTarget {
                           plan = null } = {}) {
     this.stopStream();
     Object.assign(this, {
-      status: "running", node: null, vars: {}, visited: [], log: [],
+      status: "running", node: null, vars: {}, visited: [], path: [], trails: new Map(), log: [],
       meters: {}, meterLimits: {}, awaiting: null, nextEvent: 0,
       error: null, result: null, artifacts: null, mode, delay,
       streams: new Map(), streamNode: null, streaming: false,
@@ -174,7 +224,7 @@ export class Runner extends EventTarget {
     if (this.active) this.stop().catch(() => {});
     this.stopStream();
     Object.assign(this, {
-      status: "idle", runId: null, node: null, vars: {}, visited: [], log: [],
+      status: "idle", runId: null, node: null, vars: {}, visited: [], path: [], trails: new Map(), log: [],
       meters: {}, meterLimits: {}, awaiting: null, nextEvent: 0,
       error: null, result: null, artifacts: null,
       streams: new Map(), streamNode: null, streaming: false,
@@ -233,13 +283,13 @@ export class Runner extends EventTarget {
         // append to the previous attempt
         this.streams.delete(event.node);
         this.streaming = false;
-        this.node = event.node;
+        this.#walk(event.node, event.path);
         this.vars = event.vars ?? this.vars;
-        if (this.visited[this.visited.length - 1] !== event.node) this.visited.push(event.node);
         this.status = "running";
         break;
       case "paused":
         this.node = event.node ?? this.node;
+        if (Array.isArray(event.path)) this.path = event.path;
         this.vars = event.vars ?? this.vars;
         this.status = "paused";
         break;
@@ -312,6 +362,7 @@ export class Runner extends EventTarget {
   #apply(state) {
     if (!state) return;
     if (state.node) this.node = state.node;
+    if (Array.isArray(state.path)) this.path = state.path;
     if (state.vars) this.vars = state.vars;
     if (state.mode) this.mode = state.mode;
     if (typeof state.delay === "number") this.delay = state.delay;

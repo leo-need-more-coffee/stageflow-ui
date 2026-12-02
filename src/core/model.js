@@ -7,6 +7,7 @@
  * schema, so the layout survives export and import).
  */
 import { controlSuccessors, writersOf } from "./dataflow.js";
+import { extractSubpipeline, inlineSubpipeline, renameSubpipeline } from "./extract.js";
 import { nodeLayout } from "./geometry.js";
 import { kindOf } from "./kinds.js";
 import { computeRegions, reachable } from "./regions.js";
@@ -154,6 +155,44 @@ export class PipelineModel extends EventTarget {
     this.touch();
   }
 
+  /**
+   * Collapse nodes of the graph being edited into a new subpipeline, called
+   * by one node in their place (see `extract.js`). One undo step. Returns
+   * {nodeId, key}, or {error, params} and changes nothing.
+   */
+  extract(ids, name) {
+    const done = extractSubpipeline(this.#pipeline, this.#graphKey, ids, name);
+    if (done.error) return done;
+    this.#pipeline = done.pipeline;
+    // the nodes kept the places they had among others: lay the block out
+    // afresh, and the graph it left, which now has holes
+    autoLayout(this.#pipeline.subpipelines[done.key], this.spacing);
+    autoLayout(this.graph, this.spacing);
+    this.touch();
+    return { nodeId: done.nodeId, nodeIds: done.nodeIds, key: done.key };
+  }
+
+  /** Put a block back into the graph being edited (see `extract.js`). One
+   * undo step. Returns {ids, removed} or {error, params}. */
+  inline(callId) {
+    const done = inlineSubpipeline(this.#pipeline, this.#graphKey, callId);
+    if (done.error) return done;
+    this.#pipeline = done.pipeline;
+    autoLayout(this.graph, this.spacing);
+    this.touch();
+    return { ids: done.ids, removed: done.removed };
+  }
+
+  /** Rename a subpipeline and every card that calls it. */
+  renameSubpipeline(from, to) {
+    const done = renameSubpipeline(this.#pipeline, from, to);
+    if (done.error) return done;
+    this.#pipeline = done.pipeline;
+    if (this.#graphKey === from) this.#graphKey = to;
+    this.touch();
+    return {};
+  }
+
   setEntry(id) {
     this.graph.entry = id;
     this.touch();
@@ -172,7 +211,7 @@ export class PipelineModel extends EventTarget {
    * it before the redraw. */
   #create({ type, extra = {} }, pos) {
     const kind = kindOf({ type });
-    const base = (extra.stage ?? type).replace(/Stage$/, "").toLowerCase() || type;
+    const base = extra.subpipeline_id ?? ((extra.stage ?? type).replace(/Stage$/, "").toLowerCase() || type);
     const node = {
       ...kind.defaults(this.#uniqueId(base)),
       ...extra,
@@ -607,7 +646,7 @@ export function autoLayout(graph, spacing = {}) {
       const deepest = Math.max(...[...region.members].map((id) => level.get(id) ?? -1));
       const shift = deepest + 1 - level.get(owner.next);
       if (shift > 0) {
-        for (const id of reachable(graph, [owner.next])) {
+        for (const id of reachable(graph, [owner.next], new Set([owner.id]))) {
           if (level.has(id)) level.set(id, level.get(id) + shift);
         }
         changed = true;

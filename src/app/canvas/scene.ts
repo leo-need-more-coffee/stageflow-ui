@@ -45,7 +45,14 @@ export interface Shown {
   key: string | null;
   graph: any;
   /** null for the graph drawn without a frame */
-  frame: { x: number; y: number; ox: number; oy: number } | null;
+  frame: {
+    x: number; y: number; ox: number; oy: number;
+    /** a body opened in place: the card holding it, and where in the card
+     * the body begins; otherwise the graph is in a frame of its own */
+    parent?: string; top?: number;
+  } | null;
+  /** cards of the graph moved aside by bodies opened in place among them */
+  shift?: (node: any) => { dx: number; dy: number };
 }
 
 function boundsOf(graph: any, editor: Editor) {
@@ -63,18 +70,68 @@ function boundsOf(graph: any, editor: Editor) {
 
 /** The graphs on the canvas, the frames placed the first time they are seen. */
 export function shownGraphs(editor: Editor): Shown[] {
-  if (!editor.framed) {
+  const keys = editor.frameKeys();
+  const hostKey = editor.hostKey;
+  const expanded = editor.expandedIn(hostKey);
+  // what was opened last time is forgotten here, not only when something is
+  // open: a call folded back must lose its body's size with it
+  editor.bodies = new WeakMap();
+  editor.hostShift = null;
+  if (!keys.length && !expanded.length) {
     return [{ key: editor.model.graphKey, graph: editor.model.graph, frame: null }];
   }
   const root = editor.model.pipeline;
-  const shown: Shown[] = [{ key: null, graph: root, frame: null }];
+  const host = editor.graphOf(hostKey);
+  const shown: Shown[] = [{ key: hostKey, graph: host, frame: null }];
+
+  if (expanded.length) {
+    // calls opened in place: the call's card holds the function's body, and
+    // the cards below and right of it move aside by what it grew
+    const env = { stages: editor.stages, backend: editor.backend, model: editor.model, showDescriptions: () => editor.showDescriptions };
+    const grown: { x: number; y: number; h: number; dw: number; dh: number }[] = [];
+    const bodies: { call: any; key: string; graph: any; own: any; top: number }[] = [];
+    for (const call of expanded) {
+      const graph = root.subpipelines[call.subpipeline_id];
+      const own = boundsOf(graph, editor);
+      const before = nodeLayout(call, editor.showData, env);
+      const body = { w: (own ? own.maxX - own.minX : EMPTY.width) + FRAME_PAD * 2,
+                     h: (own ? own.maxY - own.minY : EMPTY.height) + FRAME_PAD * 2 };
+      editor.bodies.set(call, body);
+      const after = nodeLayout(call, editor.showData, { ...env, expandedBody: (n: any) => editor.bodies.get(n) });
+      const at = call.metadata?.ui ?? { x: 0, y: 0 };
+      grown.push({ x: at.x, y: at.y, h: before.height, dw: after.width - before.width, dh: after.height - before.height });
+      bodies.push({ call, key: call.subpipeline_id, graph, own, top: after.bodyTop });
+    }
+    const shift = (node: any) => {
+      const at = node.metadata?.ui ?? { x: 0, y: 0 };
+      let dx = 0, dy = 0;
+      for (const g of grown) {
+        // right of it in its own row: aside; anywhere below it: down
+        if (at.x > g.x && at.y > g.y - 60 && at.y < g.y + g.h) dx += g.dw;
+        if (at.y > g.y) dy += g.dh;
+      }
+      return { dx, dy };
+    };
+    editor.hostShift = shift;
+    shown[0].shift = shift;
+    for (const { call, key, graph, own, top } of bodies) {
+      const at = call.metadata?.ui ?? { x: 0, y: 0 };
+      const d = shift(call);
+      shown.push({ key, graph, frame: {
+        x: at.x + d.dx, y: at.y + d.dy, ox: own?.minX ?? 0, oy: own?.minY ?? 0,
+        parent: fid(hostKey, call.id), top,
+      } });
+    }
+  }
+  if (!keys.length) return shown;
+
   const main = boundsOf(root, editor) ?? { minX: 0, minY: 0, maxX: 0, maxY: 0 };
   // a new frame goes under the lowest one already placed, right of the main graph
   let nextY = main.minY;
   for (const placed of editor.frames.values()) {
     nextY = Math.max(nextY, placed.y + 200 + FRAME_GAP_Y);
   }
-  for (const key of Object.keys(root.subpipelines ?? {}).sort()) {
+  for (const key of keys) {
     const graph = root.subpipelines[key];
     let frame = editor.frames.get(key);
     if (!frame) {
@@ -94,7 +151,7 @@ export function toGraph(shown: Shown, at: XYPosition): XYPosition {
   if (!shown.frame) return at;
   return {
     x: at.x - shown.frame.x - FRAME_PAD + shown.frame.ox,
-    y: at.y - shown.frame.y - FRAME_HEAD - FRAME_PAD + shown.frame.oy,
+    y: at.y - shown.frame.y - (shown.frame.top ?? FRAME_HEAD) - FRAME_PAD + shown.frame.oy,
   };
 }
 
@@ -106,16 +163,16 @@ function isNew(editor: Editor, key: string | null, id: string) {
 
 function runMark(editor: Editor, key: string | null, id: string): RunMark {
   const runner = editor.runner;
-  // a run is followed on the main graph; a subpipeline's own steps are not
-  // in the run's node trail
-  if (runner.status === "idle" || key !== null) return null;
-  if (runner.node === id) {
+  // followed in every graph: inside a subpipeline its own steps, above it the
+  // node that calls it
+  if (runner.status === "idle") return null;
+  if (runner.currentIn(key) === id) {
     if (runner.status === "failed") return "failed";
     if (runner.status === "awaiting") return "awaiting";
     if (runner.status === "paused") return "paused";
     if (runner.status === "running") return "current";
   }
-  return runner.visited.includes(id) ? "visited" : null;
+  return runner.trailIn(key).includes(id) ? "visited" : null;
 }
 
 /** The frames and the cards of every graph shown. */
@@ -135,11 +192,12 @@ function layoutOf(node: any, editor: Editor, env: any, rev: number) {
 
 export function buildNodes(editor: Editor, shown: Shown[], dragged: Map<string, XYPosition>, rev: number,
   onOpen: (key: string) => void): Node[] {
-  const env = { stages: editor.stages, backend: editor.backend, showDescriptions: () => editor.showDescriptions };
+  const env = { stages: editor.stages, backend: editor.backend, model: editor.model,
+    showDescriptions: () => editor.showDescriptions, expandedBody: (n: any) => editor.bodies?.get(n) };
   const marks = editor.marks && editor.marks.until > Date.now() ? editor.marks.ids : null;
   const running = editor.runner.status !== "idle";
   const out: Node[] = [];
-  for (const { key, graph, frame } of shown) {
+  for (const { key, graph, frame, shift } of shown) {
     const issuesByNode = new Map<string, string[]>();
     for (const issue of editor.issues) {
       if (issue.graph !== key || !issue.node) continue;
@@ -151,9 +209,11 @@ export function buildNodes(editor: Editor, shown: Shown[], dragged: Map<string, 
       const layout = layoutOf(node, editor, env, rev);
       const run = runMark(editor, key, node.id);
       const ui = node.metadata?.ui ?? { x: 0, y: 0 };
+      const moved = shift ? shift(node) : { dx: 0, dy: 0 };
       const position = dragged.get(id) ?? (frame
-        ? { x: ui.x - frame.ox + FRAME_PAD, y: ui.y - frame.oy + FRAME_HEAD + FRAME_PAD }
-        : { x: ui.x, y: ui.y });
+        ? { x: ui.x - frame.ox + FRAME_PAD, y: ui.y - frame.oy + (frame.top ?? FRAME_HEAD) + FRAME_PAD }
+        : { x: ui.x + moved.dx, y: ui.y + moved.dy });
+      const opened = node.type === "subpipeline" && editor.isExpanded(key, node.id);
       return {
         id,
         type: "card",
@@ -161,7 +221,7 @@ export function buildNodes(editor: Editor, shown: Shown[], dragged: Map<string, 
         width: layout.width,
         height: layout.height,
         selected: editing && editor.selection.has(node.id),
-        ...(frame ? { parentId: `frame:${key}` } : {}),
+        ...(frame ? { parentId: frame.parent ?? `frame:${key}` } : {}),
         // a node an agent just added fades in rather than popping up
         ...(isNew(editor, key, node.id) ? { className: "sf-enter" } : {}),
         data: {
@@ -170,12 +230,26 @@ export function buildNodes(editor: Editor, shown: Shown[], dragged: Map<string, 
           issues: issuesByNode.get(node.id) ?? [],
           marked: editing && Boolean(marks?.has(node.id)),
           dim: running && run === null,
+          inside: run && run !== "visited" && node.type === "subpipeline"
+            ? editor.runner.insideOf(key).join(" › ") || null
+            : null,
+          insideLabel: t("app.card.inside"),
+          onEnter: node.type === "subpipeline" && node.subpipeline_id
+            ? () => editor.enterSubpipeline(node.subpipeline_id)
+            : undefined,
+          enterLabel: t("app.card.enter"),
+          onExpand: node.type === "subpipeline" && editor.canExpand(key, node)
+            ? () => editor.toggleExpand(node.id)
+            : undefined,
+          expanded: opened,
+          expandedKey: opened ? node.subpipeline_id : undefined,
+          expandLabel: t(opened ? "app.card.fold" : "app.card.unfold"),
           highlightVar: editor.highlightedVar,
           labels: { entry: t("app.card.entry") },
         } satisfies CardData,
       };
     });
-    if (frame) {
+    if (frame && !frame.parent) {
       // the frame grows around wherever its cards are, mid-drag included
       let maxX = EMPTY.width, maxY = EMPTY.height;
       for (const card of cards) {
@@ -257,7 +331,7 @@ function regionNodes(editor: Editor, key: string | null, graph: any, cards: Card
       selectable: false,
       draggable: false,
       focusable: false,
-      ...(frame ? { parentId: `frame:${key}` } : {}),
+      ...(frame ? { parentId: frame.parent ?? `frame:${key}` } : {}),
       data: { title: region.title, color: region.color, owner: region.ownerId, members: [...region.members] },
     });
   }
@@ -269,7 +343,8 @@ function regionNodes(editor: Editor, key: string | null, graph: any, cards: Card
  * around the blocks they skip.
  */
 export function absoluteRegions(nodes: Node[], key: string | null) {
-  const frame = key === null ? null : nodes.find((n) => n.id === `frame:${key}`);
+  const frame = key === null ? null
+    : nodes.find((n) => n.id === `frame:${key}`) ?? nodes.find((n: any) => n.data?.expandedKey === key);
   const dx = frame?.position.x ?? 0;
   const dy = frame?.position.y ?? 0;
   const prefix = `region:${key === null ? "" : `${key}${SEP}`}`;
@@ -292,10 +367,17 @@ export interface EdgeOptions {
 /** The order edges, the data edges and the dashed line from a call to its frame. */
 export function buildEdges(editor: Editor, shown: Shown[], nodes: Node[], { hovered, dragging = false, onInsert }: EdgeOptions): Edge[] {
   const out: Edge[] = [];
-  const visited: string[] = editor.runner.visited;
-  const walked = new Set<string>();
-  for (let i = 1; i < visited.length; i++) walked.add(`${visited[i - 1]}>${visited[i]}`);
   const live = editor.runner.active;
+  const walkedIn = new Map<string | null, Set<string>>();
+  const walkedOf = (key: string | null) => {
+    if (!walkedIn.has(key)) {
+      const visited: string[] = editor.runner.trailIn(key);
+      const walked = new Set<string>();
+      for (let i = 1; i < visited.length; i++) walked.add(`${visited[i - 1]}>${visited[i]}`);
+      walkedIn.set(key, walked);
+    }
+    return walkedIn.get(key)!;
+  };
   const selectedEdge = editor.selection.current?.type === "edge" ? editor.selection.current : null;
   const byId = new Map(nodes.map((n) => [n.id, n]));
 
@@ -310,7 +392,7 @@ export function buildEdges(editor: Editor, shown: Shown[], nodes: Node[], { hove
         if (port.add) return;
         const target = port.get?.();
         if (!target || !ids.has(target)) return;
-        const trail = key === null && walked.has(`${node.id}>${target}`);
+        const trail = walkedOf(key).has(`${node.id}>${target}`);
         out.push({
           id: `o:${fid(key, node.id)}:${k}`,
           type: "order",
@@ -322,7 +404,7 @@ export function buildEdges(editor: Editor, shown: Shown[], nodes: Node[], { hove
           data: {
             regions, portIndex: k, trail,
             fresh: isNew(editor, key, node.id) || isNew(editor, key, target),
-            live: live && trail && editor.runner.node === target,
+            live: live && trail && editor.runner.currentIn(key) === target,
             dashed: Boolean(port.dashed),
             // no "+" popping up on wires the hand passes over mid-drag
             canInsert: !dragging,
@@ -367,6 +449,14 @@ export function buildEdges(editor: Editor, shown: Shown[], nodes: Node[], { hove
           data: { name: link.name, color: varColor(link.name), ordered: link.ordered, strong },
         });
       });
+    }
+  }
+  // a body opened in place is a card over the graph: the graph's own wires go
+  // under it, the body's wires over it
+  const inside = new Set(shown.filter((g) => g.frame?.parent).map((g) => g.key));
+  if (inside.size) {
+    for (const edge of out) {
+      edge.zIndex = inside.has(parseFid(edge.source).key) ? 2 : 0;
     }
   }
   return out;

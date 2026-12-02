@@ -55,6 +55,7 @@ function useShortcuts(editor: Editor, openPalette: () => void) {
         }
         if (key === "y") { e.preventDefault(); editor.redo(); return; }
         if (key === "d") { e.preventDefault(); editor.duplicateSelection(); return; }
+        if (key === "g") { e.preventDefault(); editor.requestCollapse(); return; }
         if (key === "a") { e.preventDefault(); editor.selection.setNodes(editor.model.graph.nodes.map((n: any) => n.id)); return; }
         if (key === "c" || key === "x" || key === "v") {
           if (key === "v" ? editor.clipboard.length : editor.selection.nodes.size) {

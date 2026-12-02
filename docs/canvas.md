@@ -55,7 +55,9 @@ so every way of adding a node ends with it connected:
 | drag the empty canvas | a selection box |
 | `Shift`/`Ctrl`-click a node | add it to the selection or take it out |
 | wheel, touchpad, middle button, `Space`+drag | pan; `Ctrl`+wheel or a pinch zooms |
-| right-click a node | duplicate, copy, cut, make it the entry, delete |
+| right-click a node | duplicate, copy, cut, make it the entry, collapse into a block; on a block: open, rename, expand back |
+| double-click a subpipeline card | go inside; the breadcrumbs in the top bar lead back |
+| `Ctrl+G` | collapse the selection into a block |
 | click a wire, then `Delete` | cut it |
 
 **The add menu** is a finder rather than a list, because a backend may have
@@ -118,9 +120,65 @@ dragging. The order wire leading out of a block normally goes around the
 block's body rather than under its cards; when its target sits inside the frame
 like this, there is nothing to go around, and it takes the plain curve.
 
+## Functions: a big graph kept small
+
+A graph of forty nodes is read by nobody. The way to keep it readable is the
+way code is kept readable: functions. A subpipeline is a function — it
+declares what it takes (`params`) and what it gives back (`returns`) — and a
+step of the graph is a **call** of it: one card, written as one
+(`ƒ research(customer_id, text, topic) → answer, found…`), its arguments on the
+left, what it returns on the right, a port per way out at the bottom.
+
+- **Call it like a stage.** The add menu (`A`) has a **Functions** category next
+  to the stages: picking one places a call with its arguments and results
+  already wired by name. The editor and the backend check every call against
+  the signature — a missing argument, one it does not take, a result it does
+  not return.
+- **Unfold it in place** — the card's **⇕** button: the function's body opens
+  inside the card, right there in the graph, with its own nodes, live and
+  editable; the cards below and beside move aside to make room. **⇕** again
+  folds it. During a run the card and the node inside it are lit.
+- **Open it on its own** — double-click the card, or its **⤢** button: the
+  function takes the canvas, the top bar shows the way down
+  (`Main graph / reply / compose`) and any crumb leads back up.
+
+**Collapse into a block** (`Ctrl+G`, or the node menu) makes a function out of
+nodes already in the graph: select the nodes of a step, give it a name, and
+they become a function with a call in their place; its signature is what the
+dialog worked out. The dialog shows what the block will be
+before anything changes:
+
+- **takes** — what its nodes read before writing it themselves: a value from
+  before the block, a run variable, or, in a loop, what the block left the
+  last time round (a block gets a fresh frame on every call, so that has to be
+  passed in);
+- **gives back** — what its nodes write and something outside reads, and what
+  it took in and changed;
+- **ways in** — one card per place the graph entered the selection; the second
+  and later begin at their own node (`start`);
+- **ways out** — one is the card's `next`; with several, the block ends at a
+  terminal per way and the card has a port for each (`exits`), going exactly
+  where the graph went before.
+
+It is refused only when it would change what the graph does: an entry or
+terminal node in the selection, or part of a `try`, `map` or `parallel`
+without the block itself (select the block, and its body comes along). One
+undo puts everything back.
+
+The node menu of a block also has **Rename the block…** (the subpipeline and
+every card calling it, cards named after it included) and **Expand the block
+back** (its nodes return in place of its cards; the subpipeline is removed when
+nothing calls it any more).
+
+**Runs are followed through blocks.** The card of the block the run is in is
+lit, with where it stands inside (`inside: decide`); inside, the block's own
+nodes are lit and its trail drawn. Clicking the node in the run panel opens the
+blocks down to it. A block may wait for input: the run is saved with the whole
+call stack and the answer form appears as for a wait in the main graph.
+
 ## Subpipelines beside the graph
 
-**Graph switcher → Subpipelines beside the main graph** draws every subpipeline
+Off by default. **Graph switcher → Subpipelines beside the main graph** draws every subpipeline
 in a frame next to the main graph, with a dashed line from each node that calls
 it. The frame is a graph of its own, edited in place: clicking a node in it
 makes that subpipeline the one being edited — the inspector, undo, delete and

@@ -45,6 +45,7 @@ the bar reads as four groups rather than a row of icons.
 | `Ctrl+Z` / `Ctrl+Shift+Z` (`Ctrl+Y`) | undo / redo |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy, cut, paste nodes |
 | `Ctrl+D` | duplicate the selection |
+| `Ctrl+G` | collapse the selection into a block (a subpipeline) |
 | `Ctrl+A` | select every node of the graph |
 | `Delete` / `Backspace` | delete the selection |
 | `Esc` | clear the selection |

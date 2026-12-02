@@ -20,6 +20,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { has, t } from "@/core/i18n.js";
 import { rank, splitName, tokensOf } from "@/core/search.js";
+import { signatureOf } from "@/core/extract.js";
 import { KINDS, StageKind } from "@/core/kinds.js";
 import { canContinue } from "@/core/wiring.js";
 import { cn, Kbd } from "@/ui/kit";
@@ -108,6 +109,28 @@ export function AddNodeMenu({ onPick, onlyContinuing = false, autoFocus = true }
         category, categoryLabel: categoryName(category), disabled: null, stage: spec,
         words, initials: words.map((w: string) => w[0]).join(""),
         args: [...(spec?.arguments ?? []), ...(spec?.outputs ?? [])].map((a: any) => a.name).filter((n: string) => n && n !== "*"),
+      });
+    }
+    // the pipeline's own functions (subpipelines), placed like stages: a call
+    // with its arguments and results already wired by name
+    for (const key of Object.keys(editor.model.pipeline.subpipelines ?? {}).sort()) {
+      if (key === editor.model.graphKey) continue; // not from inside itself
+      const sig = signatureOf(editor.model.pipeline, key);
+      if (!sig) continue;
+      const words = splitName(key);
+      const extra: Record<string, unknown> = { subpipeline_id: key };
+      if (sig.params.length) extra.inputs = Object.fromEntries(sig.params.filter((p: string) => !sig.defaults.includes(p)).map((p: string) => [p, p]));
+      if (sig.returns.length) extra.artifact_outputs = Object.fromEntries(sig.returns.map((r: string) => [r, r]));
+      out.push({
+        key: `function:${key}`, spec: { type: "subpipeline", extra }, name: key,
+        description: `ƒ ${key}(${sig.params.join(", ")})${sig.returns.length ? ` → ${sig.returns.join(", ")}` : ""}`,
+        category: "functions", categoryLabel: categoryName("functions"), disabled: null,
+        stage: {
+          arguments: sig.params.map((name: string) => ({ name, optional: sig.defaults.includes(name) })),
+          outputs: sig.returns.map((name: string) => ({ name })),
+        },
+        words: [...words, "function", "subpipeline"], initials: words.map((w: string) => w[0]).join(""),
+        args: [...sig.params, ...sig.returns],
       });
     }
     return out;
@@ -209,7 +232,7 @@ export function AddNodeMenu({ onPick, onlyContinuing = false, autoFocus = true }
               onMouseMove={() => setActive(i)} onClick={() => pick(entry)}
               className={cn("flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left disabled:opacity-40",
                 i === active && "bg-surface-2")}>
-              {entry.category
+              {entry.category && entry.spec.type === "stage"
                 ? <NodeIcon node={{ id: "", type: "stage", stage: entry.name }} env={env} size={26} />
                 : <KindIcon type={entry.spec.type} size={26} />}
               <div className="min-w-0 flex-1">

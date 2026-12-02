@@ -82,7 +82,7 @@ function NodePanel({ editor, node, drafts, modes }:
   const kind = kindOf(node);
   const kenv = { stages: editor.stages, backend: editor.backend };
   const env: FieldEnv = { editor, nodeId: node.id, touch: () => editor.model.touch() };
-  const fields = kind.fields(node, { ...kenv, secrets: editor.secrets });
+  const fields = kind.fields(node, { ...kenv, secrets: editor.secrets, model: editor.model });
   const description = kind.description(node, kenv);
   const graph = editor.model.graph;
   const isEntry = graph.entry === node.id;

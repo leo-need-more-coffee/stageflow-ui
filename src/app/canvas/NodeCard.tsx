@@ -10,7 +10,7 @@
  * reads on the left, what it writes on the right.
  */
 import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
-import { AlertCircle, Check, Hourglass, Loader2, LogOut, Maximize2, X } from "lucide-react";
+import { AlertCircle, Check, ChevronsDownUp, ChevronsUpDown, Hourglass, Loader2, LogOut, Maximize2, X } from "lucide-react";
 import { memo } from "react";
 
 import { varColor } from "@/core/colors.js";
@@ -34,6 +34,18 @@ export interface CardData extends Record<string, unknown> {
   dim: boolean;
   highlightVar: string | null;
   labels: { entry: string };
+  /** a block the run is inside: where it stands in there */
+  inside?: string | null;
+  insideLabel?: string;
+  /** a block: go inside it (the button on the card; a double click does too) */
+  onEnter?: () => void;
+  enterLabel?: string;
+  /** a call: open the function's body in place, or fold it */
+  onExpand?: () => void;
+  expanded?: boolean;
+  /** the function shown in this card's body, when opened */
+  expandedKey?: string;
+  expandLabel?: string;
   /** lies on the frame of a block it is not part of */
   stray?: { block: string; color: string; label: string; hint: string };
 }
@@ -121,7 +133,13 @@ function NodeCardImpl({ data, selected }: NodeProps<CardNode>) {
               ? <span className="rounded bg-surface-2 px-1 text-[10px] font-medium text-muted">{labels.entry}</span>
               : null}
           </div>
-          <div className="truncate text-[11.5px] text-muted">{subtitle}</div>
+          {data.inside
+            ? (
+              <div className="truncate text-[11.5px] font-medium text-accent">
+                {data.insideLabel} <span className="font-mono">{data.inside}</span>
+              </div>
+            )
+            : <div className="truncate text-[11.5px] text-muted">{subtitle}</div>}
         </div>
         {issues.length
           ? (
@@ -131,6 +149,29 @@ function NodeCardImpl({ data, selected }: NodeProps<CardNode>) {
           )
           : null}
         <RunBadge run={run} />
+        {data.onExpand
+          ? (
+            <Tip content={data.expandLabel} side="top">
+              <button type="button" aria-label={data.expandLabel}
+                className={cn("nodrag flex size-6 shrink-0 items-center justify-center rounded hover:bg-surface-2 hover:text-fg hover:opacity-100 group-hover:opacity-100",
+                  data.expanded ? "text-accent opacity-100" : "text-subtle opacity-60")}
+                onClick={(e) => { e.stopPropagation(); data.onExpand?.(); }}>
+                {data.expanded ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
+              </button>
+            </Tip>
+          )
+          : null}
+        {data.onEnter
+          ? (
+            <Tip content={data.enterLabel} side="top">
+              <button type="button" aria-label={data.enterLabel}
+                className="nodrag flex size-6 shrink-0 items-center justify-center rounded text-subtle opacity-60 hover:bg-surface-2 hover:text-fg hover:opacity-100 group-hover:opacity-100"
+                onClick={(e) => { e.stopPropagation(); data.onEnter?.(); }}>
+                <Maximize2 size={13} />
+              </button>
+            </Tip>
+          )
+          : null}
       </div>
 
       {description
@@ -173,6 +214,13 @@ function NodeCardImpl({ data, selected }: NodeProps<CardNode>) {
         );
       })}
 
+      {layout.bodyH
+        ? (
+          // the function's body: its own cards are drawn over this, live
+          <div className="pointer-events-none absolute inset-x-2 rounded-lg border border-dashed border-border-strong bg-canvas"
+            style={{ top: layout.bodyTop, height: layout.bodyH - 8 }} />
+        )
+        : null}
       {orders.length
         ? (
           <div className="absolute inset-x-0 bottom-0 flex border-t border-border" style={{ height: ORDER_BAR_H }}>
@@ -198,7 +246,8 @@ export const NodeCard = memo(NodeCardImpl, (a, b) =>
   a.data.rev === b.data.rev && a.selected === b.selected && a.data.run === b.data.run
   && a.data.dim === b.data.dim && a.data.marked === b.data.marked
   && a.data.highlightVar === b.data.highlightVar && a.data.layout === b.data.layout
-  && a.data.stray?.block === b.data.stray?.block);
+  && a.data.stray?.block === b.data.stray?.block && a.data.inside === b.data.inside
+  && a.data.expanded === b.data.expanded);
 
 /** A block's frame: the body of a try, a loop or a parallel branch. */
 export interface RegionData extends Record<string, unknown> {
@@ -253,6 +302,7 @@ export function SubgraphFrame({ data }: NodeProps<FrameNode>) {
           onClick={() => data.onOpen(data.key)}>
           <Maximize2 size={13} />
         </button>
+
       </div>
       {!data.count
         ? <div className="flex h-[calc(100%-40px)] items-center justify-center text-[12px] text-subtle">{data.emptyText}</div>

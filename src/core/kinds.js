@@ -16,6 +16,7 @@
  */
 
 import { categoryColor } from "./colors.js";
+import { signatureOf } from "./extract.js";
 import { t, tn } from "./i18n.js";
 
 export const KINDS = new Map();
@@ -914,12 +915,41 @@ export const SubpipelineKind = register(class SubpipelineKind extends NodeKind {
 
   static defaults(id) { return { id, type: "subpipeline", subpipeline_id: "", next: null }; }
 
-  static subtitle(node) {
-    return node.subpipeline_id ? `→ ${node.subpipeline_id}` : t("kind.subpipeline.none");
+  /** A call, written as one: `ƒ name(a, b) → c`; the name is left out when
+   * the card is called like the function. */
+  static subtitle(node, env) {
+    if (!node.subpipeline_id) return t("kind.subpipeline.none");
+    const sig = env?.model ? signatureOf(env.model.pipeline, node.subpipeline_id) : null;
+    const name = node.id === node.subpipeline_id ? "" : node.subpipeline_id;
+    const call = sig
+      ? `ƒ ${name}(${sig.params.join(", ")})${sig.returns.length ? ` → ${sig.returns.join(", ")}` : ""}`
+      : `ƒ ${node.subpipeline_id}`;
+    return node.start ? `${call} · ${t("kind.subpipeline.startAt", { start: node.start })}` : call;
   }
 
+  /** A port per way out the block names (`exits`), then `next` for any
+   * other ending. */
   static orderPorts(node) {
-    return [{ key: "next", label: "next", get: () => node.next, set: (v) => { node.next = v; } }];
+    const exits = Object.keys(node.exits ?? {}).map((end) => ({
+      key: `exit:${end}`,
+      label: end,
+      get: () => node.exits?.[end] ?? null,
+      set: (v) => {
+        if (v) (node.exits ??= {})[end] = v;
+        else this.#dropExit(node, end);
+      },
+      removeItem: () => this.#dropExit(node, end),
+    }));
+    if (exits.length && !node.next) return exits;
+    return [...exits, {
+      key: "next", label: exits.length ? t("port.otherEnding") : "next",
+      get: () => node.next, set: (v) => { node.next = v; },
+    }];
+  }
+
+  static #dropExit(node, end) {
+    delete node.exits?.[end];
+    if (node.exits && !Object.keys(node.exits).length) delete node.exits;
   }
 
   static dataIns(node) {
@@ -955,6 +985,11 @@ export const SubpipelineKind = register(class SubpipelineKind extends NodeKind {
       { kind: "select", group: "main", label: t("field.subpipeline"),
         get: () => node.subpipeline_id, set: (v) => { node.subpipeline_id = v; },
         options: ["", ...Object.keys(env.model.pipeline.subpipelines ?? {})] },
+      { kind: "select", group: "main", label: t("field.start"),
+        get: () => node.start ?? "",
+        set: (v) => { v ? node.start = v : delete node.start; },
+        options: ["", ...(env.model?.pipeline?.subpipelines?.[node.subpipeline_id]?.nodes ?? [])
+          .filter((n) => n.type !== "entry" && n.type !== "terminal").map((n) => n.id)] },
       { kind: "rows", group: "in", label: t("field.inputs"),
         columns: [
           { key: "child", type: "text", placeholder: t("field.inputs.child"), width: "110px" },
@@ -984,6 +1019,20 @@ export const SubpipelineKind = register(class SubpipelineKind extends NodeKind {
         },
         incomplete: (r) => !r.parent?.trim() || !r.child?.trim(),
         blank: () => ({ parent: "", child: "" }) },
+      { kind: "rows", group: "out", label: t("field.exits"),
+        columns: [
+          { key: "end", type: "text", placeholder: t("field.exits.end"), width: "110px" },
+          { key: "arrow", type: "label", text: "→", width: "20px" },
+          { key: "to", type: "text", placeholder: t("field.exits.to") },
+        ],
+        get: () => Object.entries(node.exits ?? {}).map(([end, to]) => ({ end, to })),
+        set: (rows) => {
+          const out = {};
+          for (const r of rows) if (r.end?.trim() && r.to?.trim()) out[r.end.trim()] = r.to.trim();
+          Object.keys(out).length ? node.exits = out : delete node.exits;
+        },
+        incomplete: (r) => !r.end?.trim() || !r.to?.trim(),
+        blank: () => ({ end: "", to: "" }) },
       { kind: "text", group: "out", label: t("field.resultOutput"),
         get: () => node.result_output,
         set: (v) => { v ? node.result_output = v : delete node.result_output; } },
@@ -997,7 +1046,41 @@ export const SubpipelineKind = register(class SubpipelineKind extends NodeKind {
     if (!node.subpipeline_id) issues.push(t("issue.noSubpipeline"));
     else if (!(node.subpipeline_id in (pipeline.subpipelines ?? {}))) {
       issues.push(t("issue.unknownSubpipeline", { id: node.subpipeline_id }));
+    } else {
+      const sub = pipeline.subpipelines[node.subpipeline_id];
+      const sig = signatureOf(pipeline, node.subpipeline_id);
+      if (Array.isArray(sub.params)) {
+        for (const arg of Object.keys(node.inputs ?? {})) {
+          if (!sub.params.includes(arg)) issues.push(t("issue.notAParam", { arg, id: node.subpipeline_id, params: sub.params.join(", ") || "—" }));
+        }
+        for (const param of sub.params) {
+          if (!(param in (node.inputs ?? {})) && !sig.defaults.includes(param)) {
+            issues.push(t("issue.paramMissing", { param, id: node.subpipeline_id }));
+          }
+        }
+      }
+      if (Array.isArray(sub.returns)) {
+        for (const value of Object.values(node.artifact_outputs ?? {})) {
+          if (!sub.returns.includes(value)) issues.push(t("issue.notReturned", { value, id: node.subpipeline_id, returns: sub.returns.join(", ") || "—" }));
+        }
+      }
+      if (subpipelineWaits(pipeline, node.subpipeline_id)) {
+        for (const block of blocksAround(graph, node.id)) {
+          issues.push(t("issue.waitingSubpipelineInBlock",
+            { id: node.subpipeline_id, type: block.type, block: block.id }));
+        }
+      }
+      const inner = new Map((pipeline.subpipelines[node.subpipeline_id].nodes ?? []).map((n) => [n.id, n]));
+      if (node.start && !inner.has(node.start)) {
+        issues.push(t("issue.badStart", { start: node.start, id: node.subpipeline_id }));
+      }
+      for (const end of Object.keys(node.exits ?? {})) {
+        if (inner.get(end)?.type !== "terminal") {
+          issues.push(t("issue.badExit", { end, id: node.subpipeline_id }));
+        }
+      }
     }
+    for (const [end, to] of Object.entries(node.exits ?? {})) issues.push(...refIssue(graph, to, end));
     issues.push(...refIssue(graph, node.next, "next"));
     return issues;
   }
@@ -1182,6 +1265,29 @@ export const TryKind = register(class TryKind extends NodeKind {
 
 // ---------------------------------------------------------------------- map
 
+/** The try, map and parallel nodes whose body holds the node `id`. */
+function blocksAround(graph, id) {
+  const found = [];
+  for (const block of graph.nodes ?? []) {
+    const groups = kindOf(block).regionGroups(block);
+    if (!groups?.length || block.id === id) continue;
+    // a block's area: reachable from its entries before the node after it
+    const after = block.next ? reachableFrom(graph, [block.next], new Set([block.id])) : new Set();
+    after.add(block.id);
+    if (groups.some((g) => reachableFrom(graph, g.entries ?? [], after).has(id))) found.push(block);
+  }
+  return found;
+}
+
+/** Whether a subpipeline, or one it calls, has a wait node. */
+export function subpipelineWaits(pipeline, key, seen = new Set()) {
+  const graph = pipeline?.subpipelines?.[key];
+  if (!graph || seen.has(key)) return false;
+  seen.add(key);
+  return (graph.nodes ?? []).some((n) => n.type === "wait"
+    || (n.type === "subpipeline" && subpipelineWaits(pipeline, n.subpipeline_id, seen)));
+}
+
 /** Nodes reachable from `starts` along order edges, not entering `stopAt`.
  * Same walk as in `regions.js`, which imports this module, so it cannot be
  * imported back; both rely on `orderPorts`. */
@@ -1337,7 +1443,8 @@ export const MapKind = register(class MapKind extends NodeKind {
    * with. The core refuses such a graph; the editor says so before the run. */
   static #escapeIssues(node, graph) {
     if (!node.body || !exists(graph, node.body)) return [];
-    const after = node.next ? reachableFrom(graph, [node.next]) : new Set();
+    const after = node.next ? reachableFrom(graph, [node.next], new Set([node.id])) : new Set();
+    after.add(node.id);
     const members = reachableFrom(graph, [node.body], after);
     members.delete(node.id);
     const issues = [];
@@ -1459,21 +1566,10 @@ export const WaitKind = register(class WaitKind extends NodeKind {
     return issues;
   }
 
-  /** A saved run comes back at a node of the main graph, so the core refuses
-   * a wait inside a block or a subpipeline. Said here before the run. */
-  static #placementIssues(node, graph, pipeline) {
-    if (graph !== pipeline) return [t("issue.waitInSubpipeline")];
-    const issues = [];
-    for (const block of graph.nodes ?? []) {
-      const groups = kindOf(block).regionGroups(block);
-      if (!groups?.length) continue;
-      // a block's area: reachable from its entries before the node after it
-      const after = block.next ? reachableFrom(graph, [block.next]) : new Set();
-      const inside = groups.some((g) => reachableFrom(graph, g.entries ?? [], after).has(node.id));
-      if (inside && block.id !== node.id) {
-        issues.push(t("issue.waitInBlock", { type: block.type, block: block.id }));
-      }
-    }
-    return issues;
+  /** The state of a block is not saved, so the core refuses a wait inside
+   * one; in a subpipeline it is fine. Said here before the run. */
+  static #placementIssues(node, graph) {
+    return blocksAround(graph, node.id)
+      .map((block) => t("issue.waitInBlock", { type: block.type, block: block.id }));
   }
 });

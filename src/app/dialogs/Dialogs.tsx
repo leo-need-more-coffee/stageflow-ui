@@ -3,7 +3,7 @@
  * palette, a keyboard shortcut. One is open at a time.
  */
 import { Eye, EyeOff, Trash2, Upload } from "lucide-react";
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { t, tn } from "@/core/i18n.js";
 import { SECRET_MASK, validSecretName } from "@/core/secrets.js";
@@ -14,7 +14,7 @@ import type { Editor, RunAnswer, RunRequest } from "../editor";
 import { RunDialog } from "./RunDialog";
 import { ConnectForm } from "../connect/ConnectForm";
 
-type Name = "import" | "export" | "settings" | "secrets" | "stages" | "connection" | "subpipeline";
+type Name = "import" | "export" | "settings" | "secrets" | "stages" | "connection" | "subpipeline" | "collapse" | "rename";
 
 interface Confirm {
   title: string;
@@ -63,6 +63,21 @@ export function DialogsProvider({ children }: { children: ReactNode }) {
 
   editor.askRun = api.askRun;
   const close = () => setOpen(null);
+  // Ctrl+G, the context menu, the palette: the editor asks, the dialog opens
+  const [renaming, setRenaming] = useState("");
+  useEffect(() => {
+    const onCollapse = () => setOpen("collapse");
+    const onRename = (event: Event) => {
+      setRenaming((event as CustomEvent).detail);
+      setOpen("rename");
+    };
+    editor.addEventListener("open-collapse", onCollapse);
+    editor.addEventListener("open-rename", onRename);
+    return () => {
+      editor.removeEventListener("open-collapse", onCollapse);
+      editor.removeEventListener("open-rename", onRename);
+    };
+  }, [editor]);
 
   return (
     <DialogsContext.Provider value={api}>
@@ -74,6 +89,8 @@ export function DialogsProvider({ children }: { children: ReactNode }) {
       {open === "stages" ? <StagesDialog editor={editor} onClose={close} /> : null}
       {open === "connection" ? <ConnectionDialog editor={editor} onClose={close} /> : null}
       {open === "subpipeline" ? <SubpipelineDialog editor={editor} onClose={close} /> : null}
+      {open === "collapse" ? <CollapseDialog editor={editor} onClose={close} /> : null}
+      {open === "rename" ? <RenameDialog editor={editor} from={renaming} onClose={close} /> : null}
       {confirm
         ? (
           <Dialog open onOpenChange={(o) => { if (!o) setConfirm(null); }} title={confirm.title}
@@ -417,6 +434,100 @@ function ConnectionDialog({ editor, onClose }: { editor: Editor; onClose: () => 
             </div>
           )
           : null}
+      </div>
+    </Dialog>
+  );
+}
+
+// --------------------------------------------------------------- collapse
+
+/** Name the block the selection becomes; shows what it will take and give. */
+function CollapseDialog({ editor, onClose }: { editor: Editor; onClose: () => void }) {
+  const [name, setName] = useState("");
+  const field = useLateFocus();
+  const planned = useMemo(() => editor.planCollapse(), [editor]);
+  const plan = planned.plan;
+  const clean = name.trim();
+  const valid = /^[A-Za-z_][A-Za-z0-9_]*$/.test(clean);
+  const collapse = () => {
+    if (!plan || !valid) return;
+    if (editor.collapseSelection(clean)) onClose();
+  };
+  const list = (names: string[]) => (names.length
+    ? <span className="font-mono text-[12px]">{names.join(", ")}</span>
+    : <span className="text-subtle">{t("extract.nothing")}</span>);
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }} title={t("extract.title")}
+      description={t("extract.lead")}
+      footer={(
+        <>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="primary" disabled={!plan || !valid} onClick={collapse}>{t("extract.action")}</Button>
+        </>
+      )}>
+      {plan
+        ? (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label>{t("extract.name")}</Label>
+              <Input ref={field} mono autoFocus value={name} placeholder="checkout" onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") collapse(); }} />
+              {clean && !valid ? <div className="text-[12px] text-bad">{t("extract.badName")}</div> : null}
+            </div>
+            <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[12.5px]">
+              <span className="text-muted">{t("extract.nodes")}</span>{list(plan.ids)}
+              <span className="text-muted">{t("extract.takes")}</span>{list(plan.inputs)}
+              <span className="text-muted">{t("extract.gives")}</span>{list(plan.outputs)}
+              <span className="text-muted">{t("extract.entries")}</span>{list(plan.entries)}
+              <span className="text-muted">{t("extract.exits")}</span>{list(plan.exits)}
+            </div>
+            {plan.entries.length > 1
+              ? <p className="text-[12px] text-muted">{t("extract.manyCards", { n: plan.entries.length })}</p>
+              : null}
+          </div>
+        )
+        : <p className="text-[13px] text-bad">{t(planned.error, planned.params)}</p>}
+    </Dialog>
+  );
+}
+
+// ----------------------------------------------------------------- rename
+
+/** Focus a field once whatever opened the dialog has let go of the focus: a
+ * context menu gives it back to its trigger as it closes, after autoFocus. */
+function useLateFocus(select = false) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const id = setTimeout(() => {
+      ref.current?.focus();
+      if (select) ref.current?.select();
+    }, 30);
+    return () => clearTimeout(id);
+  }, [select]);
+  return ref;
+}
+
+function RenameDialog({ editor, from, onClose }: { editor: Editor; from: string; onClose: () => void }) {
+  const [name, setName] = useState(from);
+  const field = useLateFocus(true);
+  const clean = name.trim();
+  const valid = /^[A-Za-z_][A-Za-z0-9_]*$/.test(clean);
+  const save = () => {
+    if (!valid) return;
+    if (editor.renameBlock(from, clean)) onClose();
+  };
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }} title={t("rename.title", { id: from })}
+      footer={(
+        <>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="primary" disabled={!valid} onClick={save}>{t("rename.action")}</Button>
+        </>
+      )}>
+      <div className="flex flex-col gap-1.5">
+        <Input ref={field} mono autoFocus value={name} onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") save(); }} />
+        {clean && !valid ? <div className="text-[12px] text-bad">{t("extract.badName")}</div> : null}
       </div>
     </Dialog>
   );

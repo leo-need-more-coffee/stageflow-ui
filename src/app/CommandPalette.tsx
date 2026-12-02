@@ -65,6 +65,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                     {runner.active || runner.awaitingInput ? <Item onSelect={run(() => void runner.stop())}>{t("run.stop")}</Item> : null}
                     <Item onSelect={run(() => editor.canvas?.fitView())} shortcut="⇧F">{t("view.fit")}</Item>
                     <Item onSelect={run(() => editor.model.relayout())} shortcut="⇧L">{t("view.relayout")}</Item>
+                    <Item onSelect={run(() => editor.requestCollapse())} shortcut="⌘G" disabled={!editor.selection.nodes.size}>{t("app.menu.collapse")}</Item>
                     <Item onSelect={run(() => editor.undo())} disabled={!editor.model.canUndo}>{t("edit.undo")}</Item>
                     <Item onSelect={run(() => editor.redo())} disabled={!editor.model.canRedo}>{t("edit.redo")}</Item>
                   </Command.Group>

@@ -31,13 +31,17 @@ export function nodeLayout(node, showData = true, env = null) {
   const orders = kind.orderPorts(node);
   const hasDescription = Boolean(env?.showDescriptions?.() && kind.description(node, env));
 
-  const width = Math.max(NODE_MIN_W, orders.length * ORDER_SLOT_W);
+  // a call opened in place holds the function's body between its rows and
+  // its ports (see `shownGraphs` in the canvas)
+  const body = env?.expandedBody?.(node) ?? null;
+  const width = Math.max(NODE_MIN_W, orders.length * ORDER_SLOT_W, body ? body.w + 16 : 0);
   const dataTop = HEAD_H + SUB_H + (hasDescription ? DESC_H : 0);
-  const height = dataTop + (ins.length + values.length + outs.length) * DATA_ROW_H
-    + (orders.length ? ORDER_BAR_H : 8);
+  const bodyTop = dataTop + (ins.length + values.length + outs.length) * DATA_ROW_H;
+  const bodyH = body ? body.h + 8 : 0;
+  const height = bodyTop + bodyH + (orders.length ? ORDER_BAR_H : 8);
 
   return {
-    ins, outs, values, orders, width, height, hasDescription,
+    ins, outs, values, orders, width, height, hasDescription, bodyTop, bodyH,
     /** order inlet: the middle of the top edge */
     orderIn: { dx: width / 2, dy: 0 },
     /** order outlet k: spread evenly along the bottom edge */

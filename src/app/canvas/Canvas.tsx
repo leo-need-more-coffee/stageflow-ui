@@ -78,7 +78,7 @@ function CanvasInner() {
   const shown = useMemo(() => shownGraphs(editor), [editor, rev]);
   const shownOf = useCallback((key: string | null): Shown =>
     shown.find((g) => g.key === key) ?? { key, graph: editor.graphOf(key), frame: null }, [shown, editor]);
-  const openAlone = useCallback((key: string) => editor.openGraph(key), [editor]);
+  const openAlone = useCallback((key: string) => editor.enterSubpipeline(key), [editor]);
   const rebuild = useCallback(() => setNodes(
     // a node object without `measured` loses its handles in React Flow until
     // it is measured again, and with them every wire it has: they would
@@ -159,10 +159,11 @@ function CanvasInner() {
 
   // a run moving on to a node off screen brings it into view: stepping
   // through a graph should not mean hunting for where it stands
-  const runAt = editor.runner.node as string | null;
+  // in the graph on screen: the node itself, or the block the run is inside
+  const runAt = editor.runner.currentIn(editor.model.graphKey) as string | null;
   const following = Boolean(editor.runner.active || editor.runner.awaitingInput);
   useEffect(() => {
-    if (!following || !runAt || editor.model.graphKey !== null) return;
+    if (!following || !runAt || editor.framed) return;
     editor.canvas?.focusNode(runAt);
   }, [editor, following, runAt]);
 
@@ -245,9 +246,11 @@ function CanvasInner() {
       const node = editor.graphOf(key)?.nodes.find((n: any) => n.id === id);
       if (!node) continue;
       const frame = shownOf(key).frame;
+      // a card moved aside by a body opened in place keeps its own place
+      const moved = !frame && editor.hostShift ? editor.hostShift(node) : { dx: 0, dy: 0 };
       const ui = frame
-        ? { x: at.x - FRAME_PAD + frame.ox, y: at.y - FRAME_HEAD - FRAME_PAD + frame.oy }
-        : at;
+        ? { x: at.x - FRAME_PAD + frame.ox, y: at.y - (frame.top ?? FRAME_HEAD) - FRAME_PAD + frame.oy }
+        : { x: at.x - moved.dx, y: at.y - moved.dy };
       node.metadata = { ...(node.metadata ?? {}), ui: { x: Math.round(ui.x), y: Math.round(ui.y) } };
       touched = true;
     }
@@ -298,7 +301,7 @@ function CanvasInner() {
     if (!frame && !target.classList.contains("react-flow__pane")) return;
     const screen = { x: event.clientX, y: event.clientY };
     // inside a frame the new node goes into that subpipeline
-    const key = frame ? (frame.getAttribute("data-id") ?? "").slice("frame:".length) : (editor.framed ? null : editor.model.graphKey);
+    const key = frame ? (frame.getAttribute("data-id") ?? "").slice("frame:".length) : (editor.framed ? editor.hostKey : editor.model.graphKey);
     setAddAt({ mode: "free", key, screen, flow: flow.screenToFlowPosition(screen) });
   };
 
@@ -311,14 +314,22 @@ function CanvasInner() {
 
   const sel = editor.selection.current;
   const contextNodeIds = [...editor.selection.nodes];
+  const contextNode = contextNodeIds.length === 1 ? editor.model.node(contextNodeIds[0]) : null;
+  const contextSub: string | null = contextNode?.type === "subpipeline" ? contextNode.subpipeline_id || null : null;
 
   return (
     <div ref={wrapper} className={cn("relative size-full", gliding && "sf-gliding")} onDoubleClick={onPaneDoubleClick}
       onPointerMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }}>
       <EdgeDefs />
       <ContextMenu>
-        <ContextMenuTrigger asChild disabled={!contextNodeIds.length}>
-          <div className="size-full">
+        <ContextMenuTrigger asChild>
+          {/* the menu is a node's: a right click on the empty canvas opens
+              nothing. Not `disabled` by the selection: a right click on a node
+              not yet selected selects it in this same event, and the menu
+              must open for it */}
+          <div className="size-full" onContextMenu={(e) => {
+            if (!(e.target as Element).closest?.(".react-flow__node-card")) e.preventDefault();
+          }}>
             <ReactFlow
               nodes={nodes}
               edges={edges}
@@ -336,6 +347,14 @@ function CanvasInner() {
                 && c.source !== c.target && parseFid(c.source).key === parseFid(c.target).key}
               onNodeMouseEnter={(_, node) => { if (node.type === "card" && !dragging) setHovered(node.id); }}
               onNodeMouseLeave={() => { if (!dragging) setHovered(null); }}
+              onNodeDoubleClick={(event, node) => {
+                if (node.type !== "card") return;
+                const { key, id } = parseFid(node.id);
+                const card = editor.graphOf(key)?.nodes?.find((n: any) => n.id === id);
+                if (card?.type !== "subpipeline" || !card.subpipeline_id) return;
+                event.stopPropagation(); // not a double click on the canvas
+                editor.enterSubpipeline(card.subpipeline_id);
+              }}
               onNodeContextMenu={(_, node) => {
                 if (node.type !== "card") return;
                 const { key, id } = parseFid(node.id);
@@ -381,6 +400,17 @@ function CanvasInner() {
           {contextNodeIds.length === 1 && editor.model.graph.entry !== contextNodeIds[0]
             ? <ContextMenuItem onSelect={() => editor.model.setEntry(contextNodeIds[0])}>{t("app.menu.makeEntry")}</ContextMenuItem>
             : null}
+          <ContextMenuSeparator />
+          {contextSub
+            ? (
+              <>
+                <ContextMenuItem onSelect={() => editor.enterSubpipeline(contextSub)}>{t("app.menu.openBlock")}</ContextMenuItem>
+                <ContextMenuItem onSelect={() => editor.requestRename(contextSub)}>{t("app.menu.renameBlock")}</ContextMenuItem>
+                <ContextMenuItem onSelect={() => editor.expandBlock(contextNodeIds[0])}>{t("app.menu.expandBlock")}</ContextMenuItem>
+              </>
+            )
+            : null}
+          <ContextMenuItem shortcut="⌘G" onSelect={() => editor.requestCollapse()}>{t("app.menu.collapse")}</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem danger shortcut="⌫" onSelect={() => editor.deleteSelection()}>{t("app.menu.delete")}</ContextMenuItem>
         </ContextMenuContent>

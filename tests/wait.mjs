@@ -99,7 +99,7 @@ const inParallel = { id: "w", type: "wait", input: "x" };
 const parallel = { id: "p", type: "parallel", branches: [{ id: "w", entry: "w" }], next: "end" };
 check("not inside a parallel branch",
   issues(inParallel, graphOf(parallel, inParallel, end)),
-  ["a wait cannot be inside the parallel node 'p': a saved run comes back to a node of the main graph"]);
+  ["a wait cannot be inside the parallel node 'p': the state of a block is not saved"]);
 
 const inTry = { id: "w", type: "wait", input: "x", next: "end" };
 const tryNode = { id: "t", type: "try", body: "w", next: "end",
@@ -115,9 +115,20 @@ check("after a block is fine",
 
 const sub = graphOf({ id: "w", type: "wait", input: "x", next: "end" }, end);
 const root = { ...graphOf(end), subpipelines: { inner: sub } };
-check("not in a subpipeline",
-  issues(sub.nodes[0], sub, root),
-  ["a wait cannot be in a subpipeline: a saved run comes back to a node of the main graph"]);
+check("a subpipeline may wait",
+  issues(sub.nodes[0], sub, root), []);
+
+// but a subpipeline that waits cannot be called from inside a block
+const deeper = { ...graphOf({ id: "c", type: "subpipeline", subpipeline_id: "inner", next: "end" }, end) };
+const call = { id: "s", type: "subpipeline", subpipeline_id: "outer", next: "end" };
+const guard = { id: "t", type: "try", body: "s", next: "end",
+                except: [{ error_equals: ["*"], next: "end" }] };
+const withBoth = { ...graphOf(guard, call, end), subpipelines: { inner: sub, outer: deeper } };
+check("a waiting subpipeline, even through another one, is refused inside a try",
+  issues(call, withBoth, withBoth),
+  ["subpipeline 'outer' has a wait, so it cannot be called inside the try node 't'"]);
+const plain = { ...withBoth, subpipelines: { inner: graphOf(end), outer: deeper } };
+check("one that does not wait is fine there", issues(call, plain, plain), []);
 
 if (failed) {
   console.error(`wait: ${failed} of ${checks} checks failed`);

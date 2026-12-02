@@ -183,8 +183,8 @@ function RunHead({ editor, collapsed, onToggle }: { editor: Editor; collapsed: b
       {runner.node
         ? (
           <button type="button" className="font-mono text-[12px] text-muted hover:text-fg"
-            onClick={() => editor.reveal({ graph: null, node: runner.node, message: "" })}>
-            {runner.node}
+            onClick={() => editor.revealRun()}>
+            {runner.insideOf(null).join(" › ") || runner.node}
           </button>
         )
         : null}

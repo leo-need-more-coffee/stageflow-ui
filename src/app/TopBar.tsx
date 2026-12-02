@@ -15,7 +15,7 @@ import { delayLabel, DELAY_PRESETS } from "@/core/runner.js";
 import { has, locale, locales, setLocale, t, tn } from "@/core/i18n.js";
 import {
   Badge, Button, Kbd, Menu, MenuCheck, MenuContent, MenuItem, MenuLabel, MenuRadio, MenuSeparator, MenuSub, MenuTrigger,
-  Popover, PopoverContent, PopoverTrigger, Tip,
+  Popover, PopoverContent, PopoverTrigger, Tip, cn,
 } from "@/ui/kit";
 
 import { useEditor } from "./context";
@@ -49,11 +49,17 @@ function GraphSwitcher({ editor }: { editor: Editor }) {
       {current !== null
         ? (
           <>
-            <button type="button" onClick={() => editor.openGraph(null)}
-              className="h-8 rounded-md px-2 text-muted hover:bg-surface-2 hover:text-fg">
-              {t("app.graph.main")}
-            </button>
-            <span className="px-0.5 text-subtle">/</span>
+            {/* breadcrumbs: the main graph, then each subpipeline walked into */}
+            {[null, ...(editor.standalone !== null ? editor.trail.slice(0, -1) : [])].map((key, i) => (
+              <span key={key ?? ""} className="flex items-center">
+                <button type="button" onClick={() => editor.backTo(i - 1)}
+                  className={cn("h-8 rounded-md px-2 text-muted hover:bg-surface-2 hover:text-fg",
+                    key !== null && "font-mono text-[12.5px]")}>
+                  {key ?? t("app.graph.main")}
+                </button>
+                <span className="px-0.5 text-subtle">/</span>
+              </span>
+            ))}
           </>
         )
         : null}
@@ -203,7 +209,7 @@ function RunStatus({ editor }: { editor: Editor }) {
     <Badge tone={tone} className="h-6 px-2.5">
       {runner.status === "running" ? <Loader2 size={11} className="animate-spin" /> : null}
       {t(`status.${runner.status}`)}
-      {runner.node && (runner.active || runner.awaitingInput) ? <span className="font-mono">· {runner.node}</span> : null}
+      {runner.node && (runner.active || runner.awaitingInput) ? <span className="font-mono">· {runner.insideOf(null).join(" › ") || runner.node}</span> : null}
     </Badge>
   );
 }

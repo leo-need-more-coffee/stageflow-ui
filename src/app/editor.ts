@@ -17,6 +17,7 @@ import { BackendCapabilities } from "@/core/capabilities.js";
 import { rememberBackend } from "@/core/connection.js";
 import { NODE_MIN_W } from "@/core/geometry.js";
 import { t, tn } from "@/core/i18n.js";
+import { planExtract } from "@/core/extract.js";
 import { kindOf } from "@/core/kinds.js";
 import { PipelineModel } from "@/core/model.js";
 import { Runner } from "@/core/runner.js";
@@ -137,13 +138,19 @@ export class Editor extends EventTarget {
   issues: Issue[] = [];
   dataMode: DataMode;
   showDescriptions = true;
-  /** Subpipelines drawn as frames beside the main graph, editable in place. */
-  showSubgraphs = true;
+  /** Subpipelines drawn as frames beside the main graph, editable in place.
+   * Off by default: a subpipeline is one card, opened by a double click. */
+  showSubgraphs = false;
   /** A subpipeline opened on its own, the way the old editor showed them;
    * null while the main graph (with its frames) is on the canvas. */
   standalone: string | null = null;
+  /** The subpipelines walked into to get to the one open, outermost first:
+   * the breadcrumbs. Ends with `standalone`; empty on the main graph. */
+  trail: string[] = [];
+  /** Whether "beside" was switched here, rather than left at its default. */
+  subgraphsChosen = false;
   /** Where each subpipeline's frame stands, kept for the session. */
-  frames = new Map<string, { x: number; y: number; ox: number; oy: number }>();
+  frames = new Map<string, { x: number; y: number; ox: number; oy: number; w?: number }>();
   /** Switching the graph being edited by clicking into a frame must not
    * move the view the way opening a graph does. */
   #quietGraph = false;
@@ -196,7 +203,10 @@ export class Editor extends EventTarget {
     if (saved?.ui) {
       this.dataMode = saved.ui.dataMode ?? this.dataMode;
       this.showDescriptions = saved.ui.showDescriptions ?? this.showDescriptions;
-      this.showSubgraphs = saved.ui.showSubgraphs ?? this.showSubgraphs;
+      // an old session saved "beside" as it then defaulted to; only a choice
+      // made since blocks open by double click is kept
+      if (saved.ui.subgraphsChosen) this.showSubgraphs = saved.ui.showSubgraphs ?? this.showSubgraphs;
+      this.subgraphsChosen = Boolean(saved.ui.subgraphsChosen);
       if (saved.ui.runVars) this.runVars = { vars: {}, entered: {}, ...saved.ui.runVars };
       if (typeof saved.ui.runDelay === "number") this.runDelay = saved.ui.runDelay;
     }
@@ -211,6 +221,7 @@ export class Editor extends EventTarget {
     else this.issues = this.validate();
     if (saved?.graphKey) {
       this.standalone = saved.graphKey;
+      this.trail = [saved.graphKey];
       this.model.setGraph(saved.graphKey);
     }
     if (saved?.view && Number.isFinite(saved.view.scale)) {
@@ -240,6 +251,7 @@ export class Editor extends EventTarget {
         dataMode: this.dataMode,
         showDescriptions: this.showDescriptions,
         showSubgraphs: this.showSubgraphs,
+        subgraphsChosen: this.subgraphsChosen,
         runVars: this.runVars,
         runDelay: this.runDelay,
       },
@@ -272,6 +284,9 @@ export class Editor extends EventTarget {
       // a new document places its frames afresh
       if (change?.fresh) this.frames.clear();
       if (this.standalone !== null && !(this.standalone in (this.model.pipeline.subpipelines ?? {}))) this.standalone = null;
+      const subs = this.model.pipeline.subpipelines ?? {};
+      if (this.standalone === null) this.trail = [];
+      else this.trail = this.trail.filter((key) => key in subs);
       const quiet = this.#quietGraph;
       this.#quietGraph = false;
       if (!quiet && (!change || change.fresh)) requestAnimationFrame(() => this.canvas?.fitView());
@@ -588,10 +603,68 @@ export class Editor extends EventTarget {
     return { x: center.x - NODE_MIN_W / 2, y: center.y - 50 };
   }
 
-  /** Whether the canvas shows the main graph with its subpipelines beside it. */
+  /** Whether the canvas shows more than one graph: subpipelines in frames
+   * beside the main one, or calls opened in place. */
   get framed() {
-    return this.showSubgraphs && this.standalone === null
-      && Object.keys(this.model.pipeline.subpipelines ?? {}).length > 0;
+    return this.frameKeys().length > 0 || this.expandedIn(this.hostKey).length > 0;
+  }
+
+  /** The graph on screen that frames stand beside: the main one, or the
+   * subpipeline opened on its own. */
+  get hostKey(): string | null { return this.standalone; }
+
+  /** The subpipelines shown in frames beside the main graph, in order. */
+  frameKeys(): string[] {
+    const subs = this.model.pipeline.subpipelines ?? {};
+    return this.showSubgraphs && this.standalone === null ? Object.keys(subs).sort() : [];
+  }
+
+  /** Calls opened in place, as "<host graph>\u241f<call node>": the card
+   * holds the function's body, live and editable. */
+  expanded = new Set<string>();
+  /** The body size of each call opened in place, for its card's layout. */
+  bodies: WeakMap<object, { w: number; h: number }> = new WeakMap();
+  /** How far the cards of the graph on screen are moved aside by the bodies
+   * opened among them; null when none is. */
+  hostShift: ((node: any) => { dx: number; dy: number }) | null = null;
+
+  #expandKey(host: string | null, id: string) { return `${host ?? ""}\u241f${id}`; }
+
+  isExpanded(host: string | null, id: string) { return this.expanded.has(this.#expandKey(host, id)); }
+
+  /** A call can open in place in the graph on screen (not inside another
+   * body, not the graph itself, not while all are shown beside). */
+  canExpand(key: string | null, node: any) {
+    return key === this.hostKey && Boolean(node.subpipeline_id)
+      && node.subpipeline_id !== this.hostKey
+      && node.subpipeline_id in (this.model.pipeline.subpipelines ?? {})
+      && !(this.showSubgraphs && this.hostKey === null);
+  }
+
+  /** The calls opened in place in a graph; one per function at a time. */
+  expandedIn(host: string | null): any[] {
+    const graph = this.graphOf(host);
+    return (graph?.nodes ?? []).filter((n: any) => n.type === "subpipeline"
+      && this.isExpanded(host, n.id) && this.canExpand(host, n));
+  }
+
+  /** Open a call in place, or fold it back. */
+  toggleExpand(callId: string) {
+    const host = this.hostKey;
+    const key = this.#expandKey(host, callId);
+    if (this.expanded.has(key)) {
+      this.expanded.delete(key);
+      const call = this.graphOf(host)?.nodes?.find((n: any) => n.id === callId);
+      if (call && this.model.graphKey === call.subpipeline_id) this.focusGraph(host);
+    } else {
+      // the same function is shown once: another call of it folds
+      const call = this.graphOf(host)?.nodes?.find((n: any) => n.id === callId);
+      for (const other of this.expandedIn(host)) {
+        if (other.subpipeline_id === call?.subpipeline_id) this.expanded.delete(this.#expandKey(host, other.id));
+      }
+      this.expanded.add(key);
+    }
+    this.changed();
   }
 
   /** A graph by key: the root (null) or a subpipeline. */
@@ -603,7 +676,102 @@ export class Editor extends EventTarget {
   openGraph(key: string | null) {
     this.selection.clear();
     this.standalone = key;
+    this.trail = key === null ? [] : [key];
     this.model.setGraph(key);
+  }
+
+  /** Walk into a subpipeline from the graph on screen: a double click on the
+   * card that calls it. The way back is in the breadcrumbs. */
+  enterSubpipeline(key: string) {
+    if (!(key in (this.model.pipeline.subpipelines ?? {}))) return;
+    const from = this.standalone === null ? [] : this.trail;
+    const at = from.indexOf(key);
+    const trail = at >= 0 ? from.slice(0, at + 1) : [...from, key];
+    this.openGraph(key);
+    this.trail = trail;
+  }
+
+  /** Show where the run stands: inside the blocks it is in, the node selected. */
+  revealRun() {
+    const node = this.runner.node;
+    if (!node) return;
+    const keys: string[] = this.runner.path.map((p: any) => p.subpipeline).filter(Boolean);
+    if (keys.length) {
+      this.openGraph(keys[keys.length - 1]);
+      this.trail = keys;
+    } else if (this.model.graphKey !== null) {
+      this.openGraph(null);
+    }
+    this.selection.set({ type: "node", id: node });
+    this.#focusSoon(node);
+  }
+
+  /** Back to a breadcrumb: -1 for the main graph. */
+  backTo(index: number) {
+    if (index < 0) return this.openGraph(null);
+    const trail = this.trail.slice(0, index + 1);
+    this.openGraph(trail[trail.length - 1]);
+    this.trail = trail;
+  }
+
+  /** What collapsing the selection would make, for the dialog to show. */
+  planCollapse() {
+    return planExtract(this.model.graph, [...this.selection.nodes]);
+  }
+
+  /** Ask for a name, then collapse the selection (the dialog listens). */
+  requestCollapse() {
+    if (!this.selection.nodes.size) {
+      this.toast(t("extract.empty"));
+      return;
+    }
+    this.dispatchEvent(new Event("open-collapse"));
+  }
+
+  /** Collapse the selected nodes into a subpipeline named `name`. */
+  collapseSelection(name: string) {
+    const ids = [...this.selection.nodes];
+    const done = this.model.extract(ids, name.trim() || "block");
+    if (done.error) {
+      this.toast(t(done.error, done.params), "bad");
+      return null;
+    }
+    this.selection.setNodes(done.nodeIds ?? [done.nodeId]);
+    this.toast(t("extract.done", { id: done.key }), "ok");
+    this.#focusSoon(done.nodeId);
+    return done;
+  }
+
+  /** Put the block a card calls back into the graph, in its place. */
+  expandBlock(nodeId: string) {
+    const done = this.model.inline(nodeId);
+    if (done.error) {
+      this.toast(t(done.error, done.params), "bad");
+      return null;
+    }
+    this.selection.setNodes(done.ids);
+    this.toast(t(done.removed ? "inline.done" : "inline.doneKept", { n: done.ids.length }), "ok");
+    if (done.ids[0]) this.#focusSoon(done.ids[0]);
+    return done;
+  }
+
+  /** Rename a block: the subpipeline and every card calling it. */
+  renameBlock(from: string, to: string) {
+    const clean = to.trim();
+    const done = this.model.renameSubpipeline(from, clean);
+    if (done.error) {
+      this.toast(t(done.error, done.params), "bad");
+      return false;
+    }
+    if (this.standalone === from) this.standalone = clean;
+    this.trail = this.trail.map((key) => (key === from ? clean : key));
+    this.changed();
+    return true;
+  }
+
+  /** Ask for a block's new name (the dialog listens). */
+  requestRename(key: string) {
+    this.dispatchEvent(new CustomEvent("open-rename", { detail: key }));
   }
 
   /**
@@ -619,6 +787,7 @@ export class Editor extends EventTarget {
 
   toggleSubgraphs() {
     this.showSubgraphs = !this.showSubgraphs;
+    this.subgraphsChosen = true;
     if (!this.showSubgraphs && this.standalone === null && this.model.graphKey !== null) {
       // the graph being edited is no longer on screen; show the main one
       this.model.setGraph(null);

@@ -45,8 +45,12 @@ export function computeRegions(graph, env) {
     const groups = kind.regionGroups(node);
     if (!groups?.length) continue;
 
-    // the exit and everything after it are outside the region
-    const taken = node.next ? reachable(graph, [node.next]) : new Set();
+    // the exit and everything after it are outside the region; the walk
+    // stops at the block itself, or on a cycle it would come back through it
+    // into the body and leave the body empty (as the core does)
+    const own = new Set([node.id]);
+    const taken = node.next ? reachable(graph, [node.next], own) : new Set();
+    taken.add(node.id);
     for (const group of groups) {
       const members = reachable(graph, group.entries ?? [], taken);
       members.delete(node.id);
